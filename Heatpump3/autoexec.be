@@ -266,7 +266,7 @@ class HeatPumpController : Driver
 
     def mqtt_energy_state(payload)
         var value = int(number(payload))
-        if (value != nil && value >= 0 && value <= 8 && size(self.modbus_queue) < 10)
+        if (value != nil && value >= 0 && value <= 8 && size(self.modbus_queue) < 10 && value != self.energy_state)
             var command = string.format('{"deviceaddress": 1, "functioncode": 6, "startaddress": 9, "type": "int16", "count": 1, "values": [%d]}', value)
             self.modbus_queue.push(command)
         end
@@ -274,7 +274,7 @@ class HeatPumpController : Driver
 
     def mqtt_circuit1_shift(payload)
         var value = int(number(payload))
-        if (value != nil && value >= -20 && value <= 20 && size(self.modbus_queue) < 10)
+        if (value != nil && value >= -20 && value <= 20 && size(self.modbus_queue) < 10 && value != self.circuit1_shift)
             var command = string.format('{"deviceaddress": 1, "functioncode": 6, "startaddress": 4, "type": "int16", "count": 1, "values": [%d]}', value)
             self.modbus_queue.push(command)
         end
@@ -282,7 +282,7 @@ class HeatPumpController : Driver
 
     def mqtt_dhw_setpoint(payload)
         var value = int(number(payload))
-        if (value != nil && value >= 0 && value <= 80 && size(self.modbus_queue) < 10)
+        if (value != nil && value >= 0 && value <= 80 && size(self.modbus_queue) < 10 && value != self.dhw_setpoint)
             var command = string.format('{"deviceaddress": 1, "functioncode": 6, "startaddress": 8, "type": "int16", "count": 1, "values": [%d]}', value * 10)
             self.modbus_queue.push(command)
         end
