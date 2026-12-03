@@ -16,6 +16,7 @@
 import mqtt
 import string
 import json
+import persist
 
 class HeatPumpController : Driver
     var remote_heat_request
@@ -46,6 +47,8 @@ class HeatPumpController : Driver
     var dhw_heating_active
     var desinfection_active
     var boiler_bottom_temperature
+    var no_ntp_ticks
+    var booster_active
 
     # Store switch states for UI display
     var switchinput_livingroom
@@ -84,6 +87,8 @@ class HeatPumpController : Driver
         self.dhw_heating_active = nil
         self.desinfection_active = nil
         self.boiler_bottom_temperature = nil
+        self.no_ntp_ticks = 0
+        self.booster_active = nil
 
         # Initialize UI switch labels
         self.switchinput_livingroom = "Off"
@@ -114,6 +119,9 @@ class HeatPumpController : Driver
         
         tasmota.set_timer(10000, def () self.control_loop() end)
         tasmota.set_timer(1000, def () self.modbus_loop() end)
+        if (!mqtt.connected())
+            tasmota.set_timer(600000, def () self.mqtt_disconnected_timer() end, 1)
+        end
         self.run_pump()
     end
 
@@ -241,6 +249,37 @@ class HeatPumpController : Driver
         if (outputs[4] != valve_bathroom)              tasmota.set_power(4, valve_bathroom) end
         if (outputs[5] != waterpump_central_heating)   tasmota.set_power(5, waterpump_central_heating) end
         if (outputs[6] != self.dhw_booster_on)         tasmota.set_power(6, self.dhw_booster_on) end
+
+        # Trigger DHW disinfection every 8 days, or if the NTP time is not available, start after the first 24 hours
+        var now = tasmota.rtc()['utc']
+        if (now > 1700000000)
+            self.no_ntp_ticks = 0
+            var schedule_time = nil
+            if (persist.has("last_disinfection_time"))
+                schedule_time = persist.last_disinfection_time
+            end
+            if (schedule_time == nil)
+                if (persist.has("disinfection_schedule_start_time"))
+                    schedule_time = persist.disinfection_schedule_start_time
+                else
+                    # Start the schedule without treating startup as a disinfection.
+                    schedule_time = now
+                    persist.disinfection_schedule_start_time = now
+                    persist.save()
+                end
+            end
+            if ((now - schedule_time) >= 691200)
+                if (self.dhw_stop_active) self.mqtt_dhw_stop("0") end
+                self.mqtt_dhw_trigger_desinfection("1")
+            end
+        else
+            # control_loop runs every 10s -> 8640 ticks = 24h, 69120 ticks = 8 days
+            self.no_ntp_ticks += 1
+            if (self.no_ntp_ticks == 8640 || (self.no_ntp_ticks > 8640 && (self.no_ntp_ticks - 8640) % 69120 == 0))
+                if (self.dhw_stop_active) self.mqtt_dhw_stop("0") end
+                self.mqtt_dhw_trigger_desinfection("1")
+            end
+        end
     end
 
     # modbus_loop(): Orchestrates Modbus traffic (polls registers or sends commands)
@@ -293,6 +332,13 @@ class HeatPumpController : Driver
         if (value == 1 && size(self.modbus_queue) < 10)
             var command = string.format('{"deviceaddress": 1, "functioncode": 5, "startaddress": 3, "type": "bit", "count": 1, "values": [1]}')
             self.modbus_queue.push(command)
+
+            # Store the last disinfection time in persistent storage
+            var now = tasmota.rtc()['utc']
+            if (now > 1700000000)
+                persist.last_disinfection_time = now
+                persist.save()
+            end
         end
     end
     
@@ -355,6 +401,7 @@ class HeatPumpController : Driver
                 elif (fc == 2 && sa == 0 && size(val) >= 17)
                     self.dhw_heating_active = val[5]
                     self.desinfection_active = val[6]
+                    self.booster_active = val[12]
                 elif (fc == 3 && sa == 0 && size(val) >= 10)
                     self.circuit1_setpoint = val[2]
                     self.circuit1_shift = val[4]
@@ -415,6 +462,16 @@ class HeatPumpController : Driver
 
         html += string.format("{s}DHW Heating Active{m}%s{e}", self.dhw_heating_active != nil ? (self.dhw_heating_active ? "Yes" : "No") : "-")
         html += string.format("{s}DHW Desinfection Active{m}%s{e}", self.desinfection_active != nil ? (self.desinfection_active ? "Yes" : "No") : "-")
+        html += string.format("{s}DHW Booster Active{m}%s{e}", self.booster_active != nil ? (self.booster_active ? "Yes" : "No") : "-")
+
+        var last_disinfection_text = "-"
+        if (persist.has("last_disinfection_time"))
+            var last_disinfection_time = persist.last_disinfection_time
+            if (last_disinfection_time != nil)
+                last_disinfection_text = tasmota.strftime("%Y-%m-%d %H:%M", last_disinfection_time)
+            end
+        end
+        html += string.format("{s}Last Disinfection{m}%s{e}", last_disinfection_text)
 
         # Temperatures & Sensors with "-" fallback
         html += string.format("{s}Circuit1 Setpoint{m}%s{e}", self.circuit1_setpoint != nil ? string.format("%.1f °C", self.circuit1_setpoint * 0.1) : "-")
